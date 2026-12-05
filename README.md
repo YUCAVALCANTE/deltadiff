@@ -17,7 +17,7 @@ Trusted Publishing.
    Isso troca `ode-pacote`/`ode_pacote` pelo nome novo em todos os arquivos e renomeia a pasta.
 3. Ajuste a descrição em `pyproject.toml` e o quickstart no README e no passo de fumaça do CI.
 4. Crie os ambientes `testpypi` e `pypi` (Settings → Environments) e, no `pypi`, marque
-   **Required reviewers**.
+   **Required reviewers**, desmarque **Allow administrators to bypass** e limite a tags `v*`.
 5. Cadastre o *pending publisher* no [TestPyPI](https://test.pypi.org/manage/account/publishing/)
    e no [PyPI](https://pypi.org/manage/account/publishing/): owner `YUCAVALCANTE`, repositório,
    workflow `publicar.yml` e o ambiente correspondente.
@@ -28,6 +28,8 @@ Trusted Publishing.
 2. Crie uma Release com a tag `v<versão>` (ex.: `v0.1.0`).
 3. O workflow **Publicar** confere versão × tag, gera wheel e sdist, publica no TestPyPI e
    espera a aprovação no ambiente `pypi` para publicar no PyPI.
+4. Na execução, **Review deployments → Approve** publica no PyPI; **Reject** encerra só com o
+   TestPyPI. Versões de teste (`.devN`) devem ser rejeitadas.
 
 Uma versão publicada no PyPI não pode ser substituída; erros se corrigem com uma versão nova.
 
