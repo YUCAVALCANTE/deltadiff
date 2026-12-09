@@ -1,132 +1,125 @@
-# Delta — deltadiff
+# deltadiff
 
-Compara duas versões de uma base por chave única e identifica registros inseridos,
-removidos, alterados e inalterados. API Python e CLI locais, CSV/Parquet como entrada,
-JSON e Parquet como saída. **0.1.0a1 — alpha, ainda não publicada no PyPI.**
+**Exact, keyed comparison of two versions of a CSV or Parquet dataset: which rows were
+inserted, removed or changed, and in which columns. Local, typed, no silent coercion.**
 
-Implementa [Toolkit #3](https://github.com/YUCAVALCANTE/open-data-engineering-toolkit/issues/3),
-com estrutura baseada no [ode-template](https://github.com/YUCAVALCANTE/ode-template).
+[Português](https://github.com/YUCAVALCANTE/deltadiff/blob/main/README.pt-BR.md)
+· [Changelog](https://github.com/YUCAVALCANTE/deltadiff/blob/main/CHANGELOG.md)
+· Part of the [Open Data Engineering Toolkit](https://github.com/YUCAVALCANTE/open-data-engineering-toolkit)
 
-## Instalação
-
-Python 3.11+. Na raiz do checkout:
-
-```sh
-python -m venv .venv
-# Linux/macOS: source .venv/bin/activate
-# Windows PowerShell: .venv/Scripts/Activate.ps1
-python -m pip install .
-```
-
-A única dependência de execução é PyArrow. Depois de instalar, não há rede ou telemetria.
-
-## Primeira execução reproduzível
+> **Status: alpha (0.1.0a2).** Tested on Linux, Windows and macOS with Python 3.11–3.14.
+> The API may still change before 0.1.0.
 
 ```sh
-python examples/real_data.py exemplo
+python -m pip install --pre deltadiff
 ```
 
-Cria uma pasta nova com duas versões controladas de Palmer Penguins e exporta
-`exemplo/diff/`. Resultado esperado: **1 inserido, 1 removido, 1 alterado, 342 inalterados**.
-O exemplo roda offline, valida SHA-256 e documenta as modificações artificiais e a
-[proveniência/licença dos dados](examples/data/PROVENANCE.md).
+The only runtime dependency is PyArrow. No network access or telemetry after installation.
+
+## Quick start
 
 ```sh
-deltadiff exemplo/before.csv exemplo/after.csv --key record_id --null-token NA --output resultado
-# Chave composta: --key municipio --key codigo
-# Só JSON: --format json; só Parquet + manifesto: --format parquet
+deltadiff before.csv after.csv --key id --summary
 ```
 
-Saída padrão: contagens JSON. Código de saída 0 significa comparação/exportação bem-sucedida,
-inclusive se houver diferenças; 2 significa erro. Mensagens não reproduzem valores de dados.
-A pasta de saída deve ser nova e sua pasta pai deve existir. Entradas e saídas existentes
-não são sobrescritas; falha de exportação remove a saída parcial criada por esta chamada.
-A saída contém registros completos, portanto deve receber a mesma proteção que as entradas.
+```text
+inserted 1 | removed 1 | changed 1 | unchanged 1
+changed columns: price (1)
+```
 
-## API
+Add `--show 5` to see up to five example rows per category, with their key and the values that
+changed (`price: "40" -> "42"`). Without `--show`, nothing printed contains dataset values.
+
+### Use it as a data regression test
+
+```sh
+deltadiff expected.parquet actual.parquet --key id --ignore-column loaded_at --fail-on-diff
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Comparison succeeded (with `--fail-on-diff`: and nothing differs) |
+| 1 | `--fail-on-diff` and at least one row was inserted, removed or changed |
+| 2 | Error: invalid input, duplicate or null keys, schema mismatch, unwritable output |
+
+`--ignore-column` (repeatable) leaves columns such as load timestamps out of the comparison. An
+ignored column may also exist on only one side or change type; it is absent from the result.
+
+### Save the full result
+
+```sh
+deltadiff before.csv after.csv --key id --output result            # JSON + Parquet
+deltadiff before.csv after.csv --key municipio --key codigo --output result --format json
+deltadiff before.csv after.csv --key record_id --null-token NA --delimiter ";" --output result
+```
+
+The output directory must be new; existing files are never overwritten, and a failed export
+removes the partial output. Outputs hold complete records: protect them like the inputs.
+
+## Python API
 
 ```python
 import pyarrow as pa
 from deltadiff import compare, compare_files
 
-old = pa.table({"id": [1, 2], "value": ["old", "same"]})
-new = pa.table({"id": [1, 3], "value": ["new", "added"]})
-diff = compare(old, new, keys=["id"])
+old = pa.table({"id": [1, 2], "value": ["old", "same"], "ts": [1, 1]})
+new = pa.table({"id": [1, 3], "value": ["new", "added"], "ts": [2, 2]})
+diff = compare(old, new, keys=["id"], ignore=["ts"])
 assert diff.counts == {"inserted": 1, "removed": 1, "changed": 1, "unchanged": 0}
-diff.export("resultado-api")
+print(diff.summary(examples=3))
+diff.export("result-api")
 
-# Arquivos locais:
-# diff = compare_files('antes.parquet', 'depois.parquet', keys=['id'])
+# diff = compare_files("before.parquet", "after.parquet", keys=["id"])
 ```
 
-`Diff.inserted`, `removed`, `before` e `after` são tabelas Arrow. `before` e `after`
-contêm apenas alterados, alinhados pela posição; `changed_columns` informa as colunas
-alteradas de cada par. `unchanged` é a contagem de linhas idênticas. `to_dict()` produz
-um relatório JSON serializável. `compare_files` registra SHA-256 dos bytes efetivamente lidos.
+`Diff.inserted`, `removed`, `before` and `after` are Arrow tables; `before`/`after` hold only
+changed rows, aligned by position, and `changed_columns` lists the columns that changed in each
+pair. `unchanged` is a count, `has_differences` a boolean, `to_dict()` a JSON-ready report.
+`compare_files` records the SHA-256 of the bytes it actually read.
 
-## Contrato de comparação
+## Comparison contract
 
-- Chave simples/composta, única em cada entrada; null, string vazia e float não finito
-  na chave são erros. Espaços e caixa são preservados. Trocar a chave gera remoção + inserção.
-- Mesmos nomes e tipos de colunas; ordem pode mudar. Adições/remoções de colunas e mudanças
-  de tipo são erros. Não há coerção implícita. Metadata/nullable Arrow não definem mudanças.
-- Igualdade exata; null = null, NaN = NaN, +0 = -0; null difere de NaN. Sem tolerância numérica.
-- Inseridos seguem a ordem nova; removidos/alterados, a ordem antiga. Não exige ordenação.
-- CSV UTF-8 (BOM aceito), cabeçalho obrigatório e único, largura de linhas estrita.
-  Todas as colunas são strings: `001`, `NA` e string vazia são preservados por padrão.
-  `--null-token NA` converte esse token em null; não distingue token entre aspas.
-  `--delimiter ';'` altera o separador. Linha vazia e aspas não fechadas geram erro.
-- Parquet preserva tipos escalares: booleanos, inteiros, floats, strings, binários,
-  decimais, datas, horários, timestamps e durações. Não aceita nested, dictionary,
-  extension ou união. Schema e fuso precisam coincidir. Nanossegundos são preservados.
-- Comparar CSV com Parquet só funciona se o schema Parquet também for textual.
-  Para normalizar tipos, carregue explicitamente com Arrow e use `compare`.
+- Simple or composite key, unique on each side. Null, empty string or non-finite float in a key
+  is an error. Whitespace and case are kept: changing a key means one removal plus one insertion.
+- Same column names and types; order may differ. Added or removed columns and type changes are
+  errors (unless the column is ignored). No implicit coercion.
+- Exact equality: null = null, NaN = NaN, +0 = -0, null ≠ NaN. No numeric tolerance yet.
+- Inserted rows follow the new order; removed and changed rows follow the old order.
+- CSV: UTF-8 (BOM accepted), unique header, strict row width. Every column is read as text, so
+  `001`, `NA` and empty strings are preserved; `--null-token` turns one token into null.
+- Parquet keeps scalar types (booleans, integers, floats, strings, binaries, decimals, dates,
+  times, timestamps and durations, nanoseconds included). Nested, dictionary, extension and union
+  types are rejected. To compare CSV with typed Parquet, load both with Arrow and call `compare`.
 
-## Formatos de saída v1.0
+## Output formats 1.1
 
-`diff.json`: chaves, schema, checksums, contagens, registros inseridos/removidos e
-alterados com `before`, `after` e `columns`. Inteiros e decimais usam
-`{"type":"int64","value":"123"}`; temporais usam ticks inteiros como string e o tipo
-Arrow inclui unidade/fuso; binários usam `base64`. NaN e infinitos usam `value` textual
-(`nan`, `inf`, `-inf`). Null/string/bool/float finito mantêm os valores JSON correspondentes.
-Isso evita perda de inteiros grandes, decimais e nanossegundos em consumidores JSON.
+`diff.json`: keys, ignored columns, schema, checksums, counts, inserted and removed records, and
+changed records with `before`, `after` and `columns`. Integers and decimals are encoded as
+`{"type": "int64", "value": "123"}`, temporal values as integer ticks with their Arrow type,
+binaries as base64, and NaN/infinities as text, so no JSON consumer loses precision.
+`inserted.parquet`, `removed.parquet`, `changed.parquet` (structs `before`/`after` plus
+`changed_columns`) and `manifest.json`. Version 1.1 only adds `ignored_columns` to 1.0.
 
-`inserted.parquet` e `removed.parquet`: schema das tabelas correspondentes.
-`changed.parquet`: structs `before` e `after`, mais lista `changed_columns`.
-`manifest.json`: versão do formato, chaves, contagens e checksums (quando comparou arquivos).
-Arquivos vazios também são gravados com schema. `format='both'` é o padrão.
+## Limits
 
-## Limites e evidência
+Everything happens in memory: inputs, indexes and outputs must fit in RAM. No streaming,
+directories, URLs, Hive partitions or encrypted Parquet. deltadiff does not decide how to fix
+duplicates or schema differences. See the
+[contract ADR](https://github.com/YUCAVALCANTE/deltadiff/blob/main/docs/adr/0001-comparison-contract.md)
+and the [reproducible benchmark](https://github.com/YUCAVALCANTE/deltadiff/blob/main/benchmarks/README.md),
+which makes no performance claims. A runnable example with real data (Palmer Penguins, CC0) is in
+[`examples/`](https://github.com/YUCAVALCANTE/deltadiff/tree/main/examples).
 
-Processamento em memória: tabelas, índices, estruturas temporárias e saídas precisam caber
-na RAM. Não é streaming/distribuído. Não processa diretórios, URLs, partições Hive ou arquivos
-Parquet criptografados. Não reconstrói dados nem decide como corrigir duplicatas/schema.
-Nenhum log contém valores, mas arquivos de saída contêm os dados comparados.
-
-[ADR do contrato](docs/adr/0001-comparison-contract.md) e
-[benchmark reproduzível](benchmarks/README.md). Sem alegação de vantagem de desempenho.
-
-## Desenvolvimento e publicação
+## Development
 
 ```sh
-python -m pip install -e '.[dev]'
-ruff check .
-ruff format --check .
-mypy src
-pytest -q
-python -m build
-twine check --strict dist/*
+python -m pip install -e ".[dev]"
+ruff check . && ruff format --check . && mypy src && pytest -q
+python -m build && twine check --strict dist/*
 ```
 
-CI: Python 3.11–3.14 em Linux, Windows e macOS, qualidade, build e instalação limpa com
-exemplo real. Dependabot e CodeQL configurados. PyArrow não fornece tipagem completa;
-o mypy estrito verifica nosso código, com exceções explícitas para imports sem stubs
-e chamadas sem anotações do PyArrow.
+Releases follow the [release gate](https://github.com/YUCAVALCANTE/deltadiff/blob/main/docs/RELEASE.md):
+a GitHub release whose tag matches the version publishes to TestPyPI and, after maintainer
+approval in the `pypi` environment, to PyPI, with Trusted Publishing (no tokens).
 
-A publicação segue o template: release com tag igual à versão → TestPyPI → aprovação
-no ambiente `pypi` → PyPI, via OIDC. Antes da primeira publicação, verificar disponibilidade
-do nome, configurar Trusted Publishers em ambos os índices e ambiente `pypi` com revisor,
-tags `v*` e sem bypass administrativo. **Essas configurações externas não são feitas pelo
-workflow. Não publicar enquanto estiverem pendentes.** Ver [gate](docs/RELEASE.md).
-
-Código Apache-2.0. Dados de referência CC0, com atribuição e condições documentadas separadamente.
+Code under Apache-2.0. Reference data CC0, with attribution documented separately.

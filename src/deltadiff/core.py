@@ -9,6 +9,7 @@ import io
 import json
 import math
 import shutil
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -103,6 +104,17 @@ def _json_value(scalar: pa.Scalar) -> Any:
     return value
 
 
+def _display(scalar: pa.Scalar) -> str:
+    if not scalar.is_valid:
+        return "null"
+    value = scalar.as_py()
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, bytes):
+        return f"<{len(value)} bytes>"
+    return str(value)
+
+
 def _rows(table: pa.Table) -> list[dict[str, Any]]:
     return [
         {name: _json_value(table[name][row]) for name in table.column_names}
@@ -122,6 +134,11 @@ class Diff:
     changed_columns: tuple[tuple[str, ...], ...]
     unchanged: int
     sources: dict[str, dict[str, str]] = field(default_factory=dict)
+    ignored: tuple[str, ...] = ()
+
+    @property
+    def has_differences(self) -> bool:
+        return bool(self.inserted.num_rows or self.removed.num_rows or self.before.num_rows)
 
     @property
     def counts(self) -> dict[str, int]:
@@ -132,10 +149,52 @@ class Diff:
             "unchanged": self.unchanged,
         }
 
+    def summary(self, *, examples: int = 0) -> str:
+        """Readable report. Without examples it holds only counts and column names;
+        examples > 0 adds that many rows per category, with their key and values."""
+        if examples < 0:
+            raise ComparisonError("The number of examples cannot be negative.")
+        counts = self.counts
+        lines = [
+            f"inserted {counts['inserted']} | removed {counts['removed']} | "
+            f"changed {counts['changed']} | unchanged {counts['unchanged']}"
+        ]
+        if self.ignored:
+            lines.append("ignored columns: " + ", ".join(self.ignored))
+        frequency = Counter(name for columns in self.changed_columns for name in columns)
+        if frequency:
+            lines.append(
+                "changed columns: "
+                + ", ".join(f"{name} ({total})" for name, total in frequency.most_common())
+            )
+        if not examples:
+            return "\n".join(lines)
+
+        def key(table: pa.Table, row: int) -> str:
+            return ", ".join(f"{name}={_display(table[name][row])}" for name in self.keys)
+
+        for title, table in (("inserted", self.inserted), ("removed", self.removed)):
+            shown = min(examples, table.num_rows)
+            if shown:
+                lines.append(f"{title} (first {shown}):")
+                lines.extend(f"  {key(table, row)}" for row in range(shown))
+        shown = min(examples, self.before.num_rows)
+        if shown:
+            lines.append(f"changed (first {shown}):")
+            for row in range(shown):
+                lines.append(f"  {key(self.before, row)}")
+                lines.extend(
+                    f"    {name}: {_display(self.before[name][row])} -> "
+                    f"{_display(self.after[name][row])}"
+                    for name in self.changed_columns[row]
+                )
+        return "\n".join(lines)
+
     def to_dict(self) -> dict[str, Any]:
         return {
-            "format_version": "1.0",
+            "format_version": "1.1",
             "keys": list(self.keys),
+            "ignored_columns": list(self.ignored),
             "counts": self.counts,
             "schema": [{"name": f.name, "type": str(f.type)} for f in self.inserted.schema],
             "sources": self.sources,
@@ -180,8 +239,9 @@ class Diff:
                 )
                 pq.write_table(changed, destination / "changed.parquet")
                 manifest = {
-                    "format_version": "1.0",
+                    "format_version": "1.1",
                     "keys": self.keys,
+                    "ignored_columns": self.ignored,
                     "counts": self.counts,
                     "sources": self.sources,
                 }
@@ -194,11 +254,19 @@ class Diff:
         return destination
 
 
-def compare(before: pa.Table, after: pa.Table, *, keys: list[str] | tuple[str, ...]) -> Diff:
+def compare(
+    before: pa.Table,
+    after: pa.Table,
+    *,
+    keys: list[str] | tuple[str, ...],
+    ignore: list[str] | tuple[str, ...] = (),
+) -> Diff:
     """Compare Arrow tables with unique non-null keys and matching names/types.
 
     Insertions follow after order; removals and changes follow before order.
     Null equals null; NaN equals NaN in values. No floating-point tolerance.
+    Columns in ``ignore`` are dropped from both tables before anything else, so they
+    may also be missing from one side or change type; they are absent from the result.
     """
     if not isinstance(before, pa.Table) or not isinstance(after, pa.Table):
         raise ComparisonError("Inputs must be pyarrow.Table objects.")
@@ -207,6 +275,18 @@ def compare(before: pa.Table, after: pa.Table, *, keys: list[str] | tuple[str, .
     key_names = tuple(keys)
     if len(set(key_names)) != len(key_names):
         raise ComparisonError("Key column names must not repeat.")
+    if isinstance(ignore, str) or any(not isinstance(name, str) for name in ignore):
+        raise ComparisonError("Provide ignored columns as a sequence of names.")
+    ignored = tuple(dict.fromkeys(ignore))
+    if set(ignored) & set(key_names):
+        raise ComparisonError("A key column cannot be ignored.")
+    if isinstance(before, pa.Table) and isinstance(after, pa.Table) and ignored:
+        if any(
+            name not in before.column_names and name not in after.column_names for name in ignored
+        ):
+            raise ComparisonError("An ignored column does not exist in either input.")
+        before = before.drop_columns([n for n in ignored if n in before.column_names])
+        after = after.drop_columns([n for n in ignored if n in after.column_names])
     for table in (before, after):
         names = table.column_names
         if not names or len(set(names)) != len(names) or any(not name for name in names):
@@ -255,6 +335,7 @@ def compare(before: pa.Table, after: pa.Table, *, keys: list[str] | tuple[str, .
         _take(after, changed_new),
         tuple(columns),
         unchanged,
+        ignored=ignored,
     )
 
 
@@ -295,12 +376,13 @@ def compare_files(
     keys: list[str] | tuple[str, ...],
     delimiter: str = ",",
     null_token: str | None = None,
+    ignore: list[str] | tuple[str, ...] = (),
 ) -> Diff:
     """CSV is UTF-8 text, never type-inferred. Parquet retains its Arrow schema."""
     if len(delimiter) != 1 or delimiter in {"\r", "\n", '"'}:
         raise ComparisonError("CSV delimiter must be one character other than newline or quote.")
     old, old_hash = _read(Path(before), delimiter=delimiter, null_token=null_token)
     new, new_hash = _read(Path(after), delimiter=delimiter, null_token=null_token)
-    diff = compare(old, new, keys=keys)
+    diff = compare(old, new, keys=keys, ignore=ignore)
     diff.sources.update({"before": {"sha256": old_hash}, "after": {"sha256": new_hash}})
     return diff
