@@ -5,17 +5,21 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "deltadiff"
 dynamic = ["version"]
-description = "Exact keyed comparison of CSV and Parquet datasets"
+description = "Exact keyed diff of CSV and Parquet datasets: inserted, removed and changed rows, with typed JSON and Parquet reports"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Yury Cavalcante" }]
-keywords = ["data-engineering"]
+keywords = ["data-engineering", "diff", "dataset-diff", "data-comparison", "reconciliation", "csv", "parquet", "arrow", "data-quality", "regression-testing"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
+    "Environment :: Console",
+    "Topic :: Database",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+    "Topic :: Software Development :: Testing",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
