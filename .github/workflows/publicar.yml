@@ -21,7 +21,8 @@ jobs:
           python-version: "3.12"
       - name: Conferir versão x tag
         run: |
-          versao=$(PYTHONPATH=src python -c "import ode_pacote;print(ode_pacote.__version__)")
+          pip install .
+          versao=$(PYTHONPATH=src python -c "import deltadiff;print(deltadiff.__version__)")
           test "v$versao" = "${{ github.event.release.tag_name }}" || {
             echo "::error::pyproject tem $versao, a tag é ${{ github.event.release.tag_name }}"; exit 1; }
       - run: |
@@ -38,7 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: testpypi
-      url: https://test.pypi.org/p/ode-pacote
+      url: https://test.pypi.org/p/deltadiff
     permissions:
       id-token: write
     steps:
@@ -55,7 +56,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/ode-pacote
+      url: https://pypi.org/p/deltadiff
     permissions:
       id-token: write
     steps:
