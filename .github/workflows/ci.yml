@@ -55,8 +55,9 @@ jobs:
         run: |
           python -m venv /tmp/limpo
           /tmp/limpo/bin/pip install dist/*.whl
-          cd /tmp && /tmp/limpo/bin/python -c "import ode_pacote; print(ode_pacote.__version__)"
-          echo "adicione aqui o quickstart do README"
+          /tmp/limpo/bin/python examples/real_data.py /tmp/delta-example
+          cd /tmp && /tmp/limpo/bin/python -c "import deltadiff; print(deltadiff.__version__)"
+          /tmp/limpo/bin/deltadiff --help
       - uses: actions/upload-artifact@v7
         with:
           name: dist

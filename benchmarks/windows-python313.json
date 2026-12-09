@@ -1,0 +1,33 @@
+{
+  "platform": "Windows-11-10.0.26200-SP0",
+  "cpu": "Intel64 Family 6 Model 142 Stepping 12, GenuineIntel",
+  "python": "3.13.5",
+  "pyarrow": "24.0.0",
+  "deltadiff": "0.1.0a1",
+  "rows_per_input": 10000,
+  "columns": 2,
+  "repeats": 3,
+  "results": {
+    "deltadiff": {
+      "median_seconds": 0.20644219999667257,
+      "python_peak_bytes": 2798627,
+      "counts": {
+        "inserted": 1,
+        "removed": 1,
+        "changed": 0,
+        "unchanged": 9999
+      }
+    },
+    "python_dict_counts": {
+      "median_seconds": 0.04132390004815534,
+      "python_peak_bytes": 6452806,
+      "counts": {
+        "inserted": 1,
+        "removed": 1,
+        "changed": 0,
+        "unchanged": 9999
+      }
+    }
+  },
+  "limitations": "In-memory only; no I/O; tracemalloc excludes Arrow native memory; baseline returns counts while deltadiff materializes row sets."
+}
