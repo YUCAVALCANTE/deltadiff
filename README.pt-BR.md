@@ -2,7 +2,7 @@
 
 [English](README.md) · Compara duas versões de uma base por chave única e identifica registros inseridos,
 removidos, alterados e inalterados. API Python e CLI locais, CSV/Parquet como entrada,
-JSON e Parquet como saída. **0.1.0a2 — alpha, no PyPI como pré-release.**
+JSON e Parquet como saída. **0.1.0a3 — alpha, no PyPI como pré-release.**
 
 Implementa [Toolkit #3](https://github.com/YUCAVALCANTE/open-data-engineering-toolkit/issues/3),
 com estrutura baseada no [ode-template](https://github.com/YUCAVALCANTE/ode-template).
@@ -113,7 +113,8 @@ A v1.1 só acrescenta `ignored_columns` à v1.0.
 ## Limites e evidência
 
 Processamento em memória: tabelas, índices, estruturas temporárias e saídas precisam caber
-na RAM. Não é streaming/distribuído. Não processa diretórios, URLs, partições Hive ou arquivos
+na RAM. As chaves são pareadas por hash join do Arrow e as colunas comparadas com kernels
+do Arrow; tipos sem kernel usam um caminho linha a linha equivalente. Não é streaming/distribuído. Não processa diretórios, URLs, partições Hive ou arquivos
 Parquet criptografados. Não reconstrói dados nem decide como corrigir duplicatas/schema.
 Nenhum log contém valores (exceto os exemplos pedidos com `--show`), mas arquivos de saída contêm os dados comparados.
 
