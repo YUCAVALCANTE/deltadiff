@@ -15,7 +15,11 @@ from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
+import pyarrow.compute as _compute
 import pyarrow.parquet as pq
+
+# Compute kernels are generated when pyarrow loads, so they have no static attributes.
+pc: Any = _compute
 
 
 class ComparisonError(ValueError):
@@ -254,6 +258,114 @@ class Diff:
         return destination
 
 
+_Classified = tuple[list[int], list[int], list[int], list[int], list[tuple[str, ...]], int]
+
+
+def _classify_python(before: pa.Table, after: pa.Table, keys: tuple[str, ...]) -> _Classified:
+    """Reference implementation, one row at a time; used when a type has no Arrow kernel."""
+    old, new = _index(before, keys), _index(after, keys)
+    inserted = [index for key, index in new.items() if key not in old]
+    removed = [index for key, index in old.items() if key not in new]
+    changed_old: list[int] = []
+    changed_new: list[int] = []
+    columns: list[tuple[str, ...]] = []
+    unchanged = 0
+    values = [name for name in before.column_names if name not in keys]
+    for key, old_index in old.items():
+        if key not in new:
+            continue
+        new_index = new[key]
+        differences = tuple(
+            name
+            for name in values
+            if not _equal(_value(before[name][old_index]), _value(after[name][new_index]))
+        )
+        if differences:
+            changed_old.append(old_index)
+            changed_new.append(new_index)
+            columns.append(differences)
+        else:
+            unchanged += 1
+    return inserted, removed, changed_old, changed_new, columns, unchanged
+
+
+def _check_keys(table: pa.Table, keys: tuple[str, ...]) -> None:
+    for name in keys:
+        column = table[name]
+        bad = column.null_count > 0
+        if not bad and (pa.types.is_string(column.type) or pa.types.is_large_string(column.type)):
+            bad = bool(pc.any(pc.equal(column, "")).as_py())
+        if not bad and pa.types.is_floating(column.type):
+            bad = not bool(pc.all(pc.is_finite(column)).as_py() in (True, None))
+        if bad:
+            raise ComparisonError("Key contains a null, empty string or non-finite value.")
+    if table.num_rows:
+        counts = table.select(list(keys)).group_by(list(keys)).aggregate([([], "count_all")])
+        if counts.num_rows != table.num_rows:
+            raise ComparisonError("Key is not unique; duplicate rows must be resolved explicitly.")
+
+
+def _join_keys(table: pa.Table, keys: tuple[str, ...], position: str) -> pa.Table:
+    columns = {}
+    for index, name in enumerate(keys):
+        column = table[name]
+        if pa.types.is_floating(column.type):
+            column = pc.add(column, pa.scalar(0.0, column.type))  # -0.0 and +0.0 are one key
+        columns[f"k{index}"] = column
+    columns[position] = pa.array(range(table.num_rows), type=pa.int64())
+    return pa.table(columns)
+
+
+def _same(left: pa.ChunkedArray, right: pa.ChunkedArray) -> Any:
+    """Contract equality: null = null, NaN = NaN, +0 = -0, null != NaN, otherwise exact."""
+    if pa.types.is_null(left.type):
+        return pa.array([True] * len(left))
+    same = pc.fill_null(pc.equal(left, right), False)
+    same = pc.or_(same, pc.and_(pc.is_null(left), pc.is_null(right)))
+    if pa.types.is_floating(left.type):
+        both_nan = pc.fill_null(pc.and_(pc.is_nan(left), pc.is_nan(right)), False)
+        same = pc.or_(same, both_nan)
+    return same
+
+
+def _classify_arrow(before: pa.Table, after: pa.Table, keys: tuple[str, ...]) -> _Classified:
+    """Hash join and column-wise comparison in Arrow; same results as _classify_python."""
+    _check_keys(before, keys)
+    _check_keys(after, keys)
+    names = [f"k{index}" for index in range(len(keys))]
+    joined = _join_keys(before, keys, "old").join(
+        _join_keys(after, keys, "new"), keys=names, join_type="full outer"
+    )
+    old_side, new_side = joined["old"], joined["new"]
+    inserted = sorted(pc.drop_null(pc.filter(new_side, pc.is_null(old_side))).to_pylist())
+    removed = sorted(pc.drop_null(pc.filter(old_side, pc.is_null(new_side))).to_pylist())
+    matched = pc.and_(pc.is_valid(old_side), pc.is_valid(new_side))
+    pairs = pa.table({"old": pc.filter(old_side, matched), "new": pc.filter(new_side, matched)})
+    pairs = pairs.sort_by("old")
+    old_rows, new_rows = pairs["old"], pairs["new"]
+    values = [name for name in before.column_names if name not in keys]
+    differs = [
+        pc.invert(_same(before[name].take(old_rows), after[name].take(new_rows))) for name in values
+    ]
+    changed_old: list[int] = []
+    changed_new: list[int] = []
+    columns: list[tuple[str, ...]] = []
+    if differs:
+        any_change = differs[0]
+        for mask in differs[1:]:
+            any_change = pc.or_(any_change, mask)
+        # Only changed rows go back to Python, so the cost follows the number of changes.
+        changed_old = pc.filter(old_rows, any_change).to_pylist()
+        changed_new = pc.filter(new_rows, any_change).to_pylist()
+        flags = [pc.filter(mask, any_change).to_pylist() for mask in differs]
+        columns = [
+            tuple(name for name, flag in zip(values, row, strict=True) if flag)
+            for row in zip(*flags, strict=True)
+        ]
+    unchanged = len(old_rows) - len(changed_old)
+    return inserted, removed, changed_old, changed_new, columns, unchanged
+
+
 def compare(
     before: pa.Table,
     after: pa.Table,
@@ -304,29 +416,12 @@ def compare(
     after = after.select(before.column_names)
     if any(a.type != b.type for a, b in zip(before.schema, after.schema, strict=True)):
         raise ComparisonError("Schemas differ: column types must match without implicit coercion.")
-    old, new = _index(before, key_names), _index(after, key_names)
-    inserted = [index for key, index in new.items() if key not in old]
-    removed = [index for key, index in old.items() if key not in new]
-    changed_old: list[int] = []
-    changed_new: list[int] = []
-    columns: list[tuple[str, ...]] = []
-    unchanged = 0
-    values = [name for name in before.column_names if name not in key_names]
-    for key, old_index in old.items():
-        if key not in new:
-            continue
-        new_index = new[key]
-        differences = tuple(
-            name
-            for name in values
-            if not _equal(_value(before[name][old_index]), _value(after[name][new_index]))
-        )
-        if differences:
-            changed_old.append(old_index)
-            changed_new.append(new_index)
-            columns.append(differences)
-        else:
-            unchanged += 1
+    try:
+        result = _classify_arrow(before, after, key_names)
+    except (pa.ArrowNotImplementedError, pa.ArrowTypeError, NotImplementedError):
+        # A type the Arrow kernels cannot join or compare: same contract, row by row.
+        result = _classify_python(before, after, key_names)
+    inserted, removed, changed_old, changed_new, columns, unchanged = result
     return Diff(
         key_names,
         _take(after, inserted),

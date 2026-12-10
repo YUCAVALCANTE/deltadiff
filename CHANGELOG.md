@@ -2,6 +2,15 @@
 
 Todas as mudanças relevantes seguem Keep a Changelog e SemVer.
 
+## [0.1.0a3] - 2026-12-10
+
+### Changed
+- Comparação vetorizada: pareamento das chaves por hash join do Arrow e comparação das colunas
+  com kernels do Arrow, com o mesmo contrato (null = null, NaN = NaN, +0 = -0, null ≠ NaN).
+  Medido em Windows/Python 3.13: 200 mil linhas × 4 colunas de 31 s para 0,23 s; 1 milhão de
+  linhas × 20 colunas em 1,5 s. Tipos sem kernel caem no caminho linha a linha anterior.
+- Testes de equivalência entre os dois caminhos, inclusive aleatórios, e das mensagens de erro.
+
 ## [0.1.0a2] - 2026-12-09
 
 ### Added

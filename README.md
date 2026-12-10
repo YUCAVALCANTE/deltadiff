@@ -7,7 +7,7 @@ inserted, removed or changed, and in which columns. Local, typed, no silent coer
 · [Changelog](https://github.com/YUCAVALCANTE/deltadiff/blob/main/CHANGELOG.md)
 · Part of the [Open Data Engineering Toolkit](https://github.com/YUCAVALCANTE/open-data-engineering-toolkit)
 
-> **Status: alpha (0.1.0a2).** Tested on Linux, Windows and macOS with Python 3.11–3.14.
+> **Status: alpha (0.1.0a3).** Tested on Linux, Windows and macOS with Python 3.11–3.14.
 > The API may still change before 0.1.0.
 
 ```sh
@@ -102,7 +102,9 @@ binaries as base64, and NaN/infinities as text, so no JSON consumer loses precis
 
 ## Limits
 
-Everything happens in memory: inputs, indexes and outputs must fit in RAM. No streaming,
+Everything happens in memory: inputs, indexes and outputs must fit in RAM. Keys are matched
+with an Arrow hash join and columns are compared with Arrow kernels; types without a kernel fall
+back to an equivalent row-by-row path. No streaming,
 directories, URLs, Hive partitions or encrypted Parquet. deltadiff does not decide how to fix
 duplicates or schema differences. See the
 [contract ADR](https://github.com/YUCAVALCANTE/deltadiff/blob/main/docs/adr/0001-comparison-contract.md)
